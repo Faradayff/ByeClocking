@@ -252,8 +252,9 @@ func (c *MyTeam2GoClocker) IsBankHoliday(ctx context.Context, today time.Time) b
 	return false
 }
 
-// IsPersonalHoliday checks if today is within an approved personal vacation period.
-// It inspects the approved vacation requests shown on the MyTeam2Go home page.
+// IsPersonalHoliday checks if today is within an approved personal absence period
+// (vacaciones, festivo por exceso de horas, permisos, ...). It inspects the approved
+// absences shown in the calendar widget on the MyTeam2Go home page.
 func (c *MyTeam2GoClocker) IsPersonalHoliday(ctx context.Context, today time.Time) bool {
 
 	if err := c.Login(ctx); err != nil {
@@ -282,7 +283,10 @@ func (c *MyTeam2GoClocker) IsPersonalHoliday(ctx context.Context, today time.Tim
 	bodyBytes, _ := io.ReadAll(resp.Body)
 	homeHTML := string(bodyBytes)
 
-	vacationRegex := regexp.MustCompile(`Vacaciones del\s+(\d{2}/\d{2}/\d{4})\s+a\s+(\d{2}/\d{2}/\d{4})`)
+	// The widget lists every approved personal absence, each with its own label:
+	// "Vacaciones del ...", "Festivo por exceso de horas del ...", "Permiso del ...".
+	// Match the trailing "del DD/MM/YYYY a DD/MM/YYYY" range, whatever the label is.
+	absenceRegex := regexp.MustCompile(`\bdel\s+(\d{2}/\d{2}/\d{4})\s+a\s+(\d{2}/\d{2}/\d{4})`)
 
 	// The calendar section is rendered via a JSF AJAX partial request.
 	calendarHTML, err := c.loadCalendarPanel(ctx, homeHTML, homeURL)
@@ -291,21 +295,21 @@ func (c *MyTeam2GoClocker) IsPersonalHoliday(ctx context.Context, today time.Tim
 		calendarHTML = homeHTML
 	}
 
-	matches := vacationRegex.FindAllStringSubmatch(calendarHTML, -1)
-	slog.Debug("🏖️ IsHoliday: vacation matches found", "count", len(matches), "matches", matches)
+	matches := absenceRegex.FindAllStringSubmatch(calendarHTML, -1)
+	slog.Debug("🏖️ IsHoliday: absence matches found", "count", len(matches), "matches", matches)
 
-	// The MyTeam2Go platform removes a vacation from the calendar widget the moment it
+	// The MyTeam2Go platform removes an absence from the calendar widget the moment it
 	// starts (it becomes "active"), so the web response no longer contains it. We must
 	// preserve cached ranges that have not yet expired even when the web stopped listing them.
 	existingCache := loadHolidayCache()
 
 	if len(matches) == 0 {
-		slog.Debug("📭 IsHoliday: no vacation ranges found on web, checking cache", "cacheHolidays", len(existingCache.Holidays))
+		slog.Debug("📭 IsHoliday: no absence ranges found on web, checking cache", "cacheHolidays", len(existingCache.Holidays))
 		isHoliday := isHolidayInCache(existingCache)
 		if isHoliday {
-			slog.Debug("🏖️ IsHoliday: today is within a vacation period (from cache)")
+			slog.Debug("🏖️ IsHoliday: today is within an absence period (from cache)")
 		} else {
-			slog.Debug("✅ IsHoliday: no vacation period matches today")
+			slog.Debug("✅ IsHoliday: no absence period matches today")
 		}
 		return isHoliday
 	}
@@ -316,7 +320,7 @@ func (c *MyTeam2GoClocker) IsPersonalHoliday(ctx context.Context, today time.Tim
 		startDate, err1 := time.ParseInLocation("02/01/2006", m[1], today.Location())
 		endDate, err2 := time.ParseInLocation("02/01/2006", m[2], today.Location())
 		if err1 != nil || err2 != nil {
-			slog.Warn("⚠️ IsHoliday: failed to parse vacation dates", "start", m[1], "end", m[2])
+			slog.Warn("⚠️ IsHoliday: failed to parse absence dates", "start", m[1], "end", m[2])
 			continue
 		}
 		webRanges[startDate] = holidayRange{Start: startDate, End: endDate}
@@ -331,15 +335,15 @@ func (c *MyTeam2GoClocker) IsPersonalHoliday(ctx context.Context, today time.Tim
 	for _, r := range mergedMap {
 		mergedRanges = append(mergedRanges, r)
 	}
-	slog.Debug("🔗 IsHoliday: vacations merged with cache", "count", len(mergedRanges), "vacations", mergedRanges)
+	slog.Debug("🔗 IsHoliday: absences merged with cache", "count", len(mergedRanges), "absences", mergedRanges)
 
 	existingCache.Holidays = mergedRanges
 	savedCache := saveHolidayCache(existingCache)
 	isHoliday := isHolidayInCache(savedCache)
 	if isHoliday {
-		slog.Debug("🏖️ IsHoliday: today is within a vacation period")
+		slog.Debug("🏖️ IsHoliday: today is within an absence period")
 	} else {
-		slog.Debug("✅ IsHoliday: no vacation period matches today")
+		slog.Debug("✅ IsHoliday: no absence period matches today")
 	}
 	return isHoliday
 }
