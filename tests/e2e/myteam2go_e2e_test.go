@@ -44,11 +44,16 @@ type fakeMyTeam2GoServer struct {
 	omitSessionCookie bool
 	// When set, the POST /home.xhtml (Guardar) does NOT flip state → verification fails
 	freezeState bool
+	// Format line shown in the calendar widget for the absence covering today;
+	// the two %s are replaced by the start and end dates (DD/MM/YYYY).
+	widgetAbsenceLine string
 }
 
 func newFakeServer(t *testing.T) *fakeMyTeam2GoServer {
 	t.Helper()
-	fs := &fakeMyTeam2GoServer{}
+	fs := &fakeMyTeam2GoServer{
+		widgetAbsenceLine: "<div>Vacaciones del %s a %s</div>",
+	}
 	mux := http.NewServeMux()
 
 	// ── POST /j_security_check ────────────────────────────────────────────
@@ -98,6 +103,7 @@ func newFakeServer(t *testing.T) *fakeMyTeam2GoServer {
 		state := fs.state
 		reject := fs.rejectNextAction
 		freeze := fs.freezeState
+		widgetLine := fs.widgetAbsenceLine
 		fs.mu.Unlock()
 
 		if r.Method == http.MethodGet {
@@ -138,18 +144,19 @@ func newFakeServer(t *testing.T) *fakeMyTeam2GoServer {
 		// ── Calendar widget ─────────────────────────────────────────────
 		case strings.HasPrefix(source, "homePartialLoadings:"):
 			today := time.Now()
-			// Return a vacation that includes today (for holiday tests)
+			// Return an absence that includes today (for holiday tests)
 			startDate := today.AddDate(0, 0, -1).Format("02/01/2006")
 			endDate := today.AddDate(0, 0, 1).Format("02/01/2006")
+			widgetHTML := fmt.Sprintf(widgetLine, startDate, endDate)
 			w.Header().Set("Content-Type", "application/xml; charset=UTF-8")
 			fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
 <partial-response>
 <changes>
 <update id="homeForm:calendarWidgetContent"><![CDATA[
-<div>Vacaciones del %s a %s</div>
+%s
 ]]></update>
 </changes>
-</partial-response>`, startDate, endDate)
+</partial-response>`, widgetHTML)
 
 		// ── Change event (dropdown selection) ───────────────────────────
 		case source == "workAssistanceForm:inputOption" || source == "workAssistanceForm:outputOption":
@@ -325,6 +332,36 @@ func TestMyTeam2Go_IsHoliday_True(t *testing.T) {
 	ctx := context.Background()
 
 	// The fake calendar panel returns a vacation that covers today
+	isHoliday := clocker.IsHoliday(ctx)
+	assert.True(t, isHoliday, "today should be detected as a holiday")
+}
+
+func TestMyTeam2Go_IsHoliday_True_FestivoPorExcesoDeHoras(t *testing.T) {
+	_ = os.RemoveAll("cache")
+	defer func() { _ = os.RemoveAll("cache") }()
+
+	fs := newFakeServer(t)
+	// The widget lists the absence with a label other than "Vacaciones"
+	fs.widgetAbsenceLine = "<div>Festivo por exceso de horas del %s a %s</div>"
+	clocker := fs.newClocker()
+	ctx := context.Background()
+
+	// The fake calendar panel returns a "festivo por exceso de horas" covering today
+	isHoliday := clocker.IsHoliday(ctx)
+	assert.True(t, isHoliday, "today should be detected as a holiday")
+}
+
+func TestMyTeam2Go_IsHoliday_True_Permiso(t *testing.T) {
+	_ = os.RemoveAll("cache")
+	defer func() { _ = os.RemoveAll("cache") }()
+
+	fs := newFakeServer(t)
+	// The widget lists the absence with a label other than "Vacaciones"
+	fs.widgetAbsenceLine = "<div>Permiso del %s a %s</div>"
+	clocker := fs.newClocker()
+	ctx := context.Background()
+
+	// The fake calendar panel returns a "permiso" covering today
 	isHoliday := clocker.IsHoliday(ctx)
 	assert.True(t, isHoliday, "today should be detected as a holiday")
 }
